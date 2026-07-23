@@ -12,13 +12,12 @@ on:
         required: true
         default: 'v1.0.0-arm64'
       output_name:
-        description: '生成的 LXC 模板文件名'
+        description: '生成的 LXC 模板基础文件名'
         required: true
-        default: 'custom-ubuntu-arm64-lxc.tar.gz'
+        default: 'fnos-arm64-lxc.tar.xz'
 
 jobs:
   build-lxc:
-    # 指定使用 GitHub 的 ARM64 Runner
     runs-on: ubuntu-24.04-arm
 
     steps:
@@ -28,7 +27,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y p7zip-full squashfs-tools rsync tar curl
+          sudo apt-get install -y p7zip-full squashfs-tools rsync tar curl xz-utils
 
       - name: Download ISO
         run: |
@@ -57,26 +56,37 @@ jobs:
 
       - name: Clean up RootFS for LXC
         run: |
-          # 移除内核文件与虚拟文件系统目录内容（LXC 共享宿主机 ARM64 内核）
+          # 移除内核文件与虚拟文件系统目录内容，并清理无用缓存
           sudo rm -rf rootfs/boot/*
           sudo rm -rf rootfs/dev/*
           sudo rm -rf rootfs/proc/*
           sudo rm -rf rootfs/sys/*
           sudo rm -rf rootfs/tmp/*
           sudo rm -rf rootfs/run/*
+          sudo rm -rf rootfs/var/cache/*
 
-      - name: Pack RootFS into LXC Tarball
+      - name: Pack RootFS and Split into Parts
         run: |
           cd rootfs
-          sudo tar -czvf ../${{ github.event.inputs.output_name }} .
+          # 先打包成高压缩率 xz 文件
+          sudo tar -cJf ../${{ github.event.inputs.output_name }} .
+          cd ..
+          
+          # 将打包好的文件按 1900M (略小于 2GB 限制) 进行分卷切分
+          mkdir -p release_assets
+          split -b 1900M -d --additional-suffix=.part "${{ github.event.inputs.output_name }}" release_assets/${{ github.event.inputs.output_name }}.
+          
+          echo "切分后的文件列表："
+          ls -lh release_assets/
 
-      - name: Create GitHub Release and Upload Asset
+      - name: Create GitHub Release and Upload Assets
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.event.inputs.tag_name }}
           name: "LXC ARM64 Template ${{ github.event.inputs.tag_name }}"
           draft: false
           prerelease: false
-          files: ${{ github.event.inputs.output_name }}
+          files: release_assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTIONS_ALLOW_USE_UNSECURE_NODE_VERSION: "true"
