@@ -1,0 +1,82 @@
+name: Build ARM64 LXC Template from ISO
+
+on:
+  workflow_dispatch:
+    inputs:
+      iso_url:
+        description: 'ARM64 ISO 镜像下载直链地址'
+        required: true
+        default: 'https://cdimage.ubuntu.com/releases/22.04/release/ubuntu-22.04.5-live-server-arm64.iso'
+      tag_name:
+        description: 'Release 标签名称 (例如: v1.0.0-arm64)'
+        required: true
+        default: 'v1.0.0-arm64'
+      output_name:
+        description: '生成的 LXC 模板文件名'
+        required: true
+        default: 'custom-ubuntu-arm64-lxc.tar.gz'
+
+jobs:
+  build-lxc:
+    # 指定使用 GitHub 的 ARM64 Runner
+    runs-on: ubuntu-24.04-arm
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y p7zip-full squashfs-tools rsync tar curl
+
+      - name: Download ISO
+        run: |
+          echo "Downloading ARM64 ISO from ${{ github.event.inputs.iso_url }}..."
+          curl -L -o target.iso "${{ github.event.inputs.iso_url }}"
+
+      - name: Extract RootFS from ISO
+        run: |
+          mkdir -p iso_mount rootfs
+          # 挂载 ISO
+          sudo mount -o loop target.iso iso_mount
+          
+          # 查找 ISO 内的 filesystem.squashfs (常见于 Live ISO)
+          SQUASHFS_PATH=$(find iso_mount -name "filesystem.squashfs" | head -n 1)
+          
+          if [ -n "$SQUASHFS_PATH" ]; then
+            echo "Found squashfs at $SQUASHFS_PATH, extracting..."
+            sudo unsquashfs -d squashfs_extracted "$SQUASHFS_PATH"
+            sudo rsync -a squashfs_extracted/ rootfs/
+          else
+            echo "No squashfs found, copying iso contents directly..."
+            sudo rsync -a iso_mount/ rootfs/
+          fi
+          
+          sudo umount iso_mount
+
+      - name: Clean up RootFS for LXC
+        run: |
+          # 移除内核文件与虚拟文件系统目录内容（LXC 共享宿主机 ARM64 内核）
+          sudo rm -rf rootfs/boot/*
+          sudo rm -rf rootfs/dev/*
+          sudo rm -rf rootfs/proc/*
+          sudo rm -rf rootfs/sys/*
+          sudo rm -rf rootfs/tmp/*
+          sudo rm -rf rootfs/run/*
+
+      - name: Pack RootFS into LXC Tarball
+        run: |
+          cd rootfs
+          sudo tar -czvf ../${{ github.event.inputs.output_name }} .
+
+      - name: Create GitHub Release and Upload Asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag_name }}
+          name: "LXC ARM64 Template ${{ github.event.inputs.tag_name }}"
+          draft: false
+          prerelease: false
+          files: ${{ github.event.inputs.output_name }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
